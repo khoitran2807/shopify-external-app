@@ -229,6 +229,146 @@ button:disabled {
   margin: 8px 0;
 }
 
+.orders-layout {
+  margin-top: 24px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.kpi-card {
+  border: 1px solid #e8edf7;
+  border-radius: 10px;
+  padding: 12px;
+  background: #fbfdff;
+}
+
+.kpi-card h3 {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #58667f;
+}
+
+.kpi-card p {
+  margin: 8px 0 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #1f355f;
+}
+
+.order-head-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.action-bar {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr auto;
+  gap: 8px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: capitalize;
+  background: #eef2f8;
+  color: #34415a;
+}
+
+.badge-success {
+  background: #e5f8ed;
+  color: #14733a;
+}
+
+.badge-warn {
+  background: #fff3dc;
+  color: #9b5a03;
+}
+
+.badge-danger {
+  background: #fbe3e3;
+  color: #a42727;
+}
+
+.badge-neutral {
+  background: #eef1f6;
+  color: #4d5870;
+}
+
+.pagination {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #edf3ff;
+  color: #1749b5;
+  text-decoration: none;
+  font-size: 0.9rem;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 20, 35, 0.38);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 999;
+}
+
+.modal-card {
+  width: min(560px, 100%);
+  max-height: 86vh;
+  overflow: auto;
+  background: #fff;
+  border-radius: 14px;
+  padding: 16px;
+  border: 1px solid #e8edf7;
+  box-shadow: 0 18px 40px rgba(20, 45, 90, 0.2);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.modal-head h3 {
+  margin: 0;
+}
+
+.details-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+
+.details-grid p {
+  margin: 0;
+}
+
 @media (max-width: 900px) {
   .tabs {
     flex-wrap: wrap;
@@ -248,6 +388,28 @@ button:disabled {
   }
 
   .media-row {
+    grid-template-columns: 1fr;
+  }
+
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .order-head-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .action-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .pagination {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .details-grid {
     grid-template-columns: 1fr;
   }
 }

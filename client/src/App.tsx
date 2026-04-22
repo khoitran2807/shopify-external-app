@@ -1,7 +1,9 @@
-import { ChangeEvent, FormEvent, useEffect, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from "react";
 
 type ProductStatus = "ACTIVE" | "DRAFT";
 type TabKey = "products" | "orders";
+type PaymentFilter = "all" | "paid" | "pending" | "refunded";
+type FulfillmentFilter = "all" | "fulfilled" | "unfulfilled";
 
 type Product = {
   id: number;
@@ -41,9 +43,7 @@ type ProductFormState = {
   status: ProductStatus;
   price: string;
   compareAtPrice: string;
-  cost: string;
   sku: string;
-  barcode: string;
   inventoryQuantity: string;
 };
 
@@ -60,9 +60,7 @@ const initialProductForm: ProductFormState = {
   status: "ACTIVE",
   price: "",
   compareAtPrice: "",
-  cost: "0",
   sku: "",
-  barcode: "",
   inventoryQuantity: "0"
 };
 
@@ -80,6 +78,79 @@ async function parseErrorMessage(response: Response, fallback: string): Promise<
   } catch (_error) {
     return fallback;
   }
+}
+
+function formatMoney(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat("vi-VN", {
+      style: "currency",
+      currency: currency || "VND",
+      maximumFractionDigits: 2
+    }).format(amount);
+  } catch (_error) {
+    return `${Number(amount).toFixed(2)} ${currency}`;
+  }
+}
+
+function formatOrderDate(value: string | null): string {
+  if (!value) {
+    return "-";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true
+  }).format(date);
+}
+
+function isSameCalendarDay(date: Date, other: Date): boolean {
+  return (
+    date.getFullYear() === other.getFullYear() &&
+    date.getMonth() === other.getMonth() &&
+    date.getDate() === other.getDate()
+  );
+}
+
+function getOrderAdminUrl(order: Order): string | null {
+  const numericId = order.shopify_id.split("/").pop();
+  if (!numericId) {
+    return null;
+  }
+  return `https://${order.shop_domain}/admin/orders/${numericId}`;
+}
+
+function getPaymentBadgeClass(status: string): string {
+  const normalized = status.toLowerCase();
+  if (normalized === "paid" || normalized === "partially_paid") {
+    return "badge badge-success";
+  }
+  if (normalized === "pending" || normalized === "authorized" || normalized === "unpaid") {
+    return "badge badge-warn";
+  }
+  if (normalized === "refunded" || normalized === "partially_refunded" || normalized === "voided") {
+    return "badge badge-neutral";
+  }
+  return "badge";
+}
+
+function getFulfillmentBadgeClass(status: string): string {
+  const normalized = status.toLowerCase();
+  if (normalized === "fulfilled") {
+    return "badge badge-success";
+  }
+  if (normalized === "unfulfilled" || normalized === "open" || normalized === "in_progress" || normalized === "scheduled") {
+    return "badge badge-warn";
+  }
+  if (normalized === "cancelled" || normalized === "on_hold") {
+    return "badge badge-danger";
+  }
+  return "badge";
 }
 
 export default function App() {
@@ -101,6 +172,13 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderLoading, setOrderLoading] = useState(false);
   const [orderSyncing, setOrderSyncing] = useState(false);
+  const [draftOrderModalOpen, setDraftOrderModalOpen] = useState(false);
+  const [orderDetails, setOrderDetails] = useState<Order | null>(null);
+  const [orderSearch, setOrderSearch] = useState("");
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>("all");
+  const [fulfillmentFilter, setFulfillmentFilter] = useState<FulfillmentFilter>("all");
+  const [orderPageSize, setOrderPageSize] = useState(25);
+  const [orderPage, setOrderPage] = useState(1);
   const [draftOrderForm, setDraftOrderForm] = useState<DraftOrderFormState>(initialDraftOrderForm);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState<string | null>(null);
@@ -128,6 +206,10 @@ export default function App() {
     fetchOrders().catch((err: Error) => setOrderError(err.message));
   }, []);
 
+  useEffect(() => {
+    setOrderPage(1);
+  }, [orderSearch, paymentFilter, fulfillmentFilter, orderPageSize]);
+
   function setProductField<Key extends keyof ProductFormState>(key: Key, value: ProductFormState[Key]): void {
     setProductForm((prev) => ({ ...prev, [key]: value }));
   }
@@ -144,9 +226,7 @@ export default function App() {
       status: product.status,
       price: String(product.price),
       compareAtPrice: product.compare_at_price === null ? "" : String(product.compare_at_price),
-      cost: String(product.cost),
       sku: product.sku ?? "",
-      barcode: product.barcode ?? "",
       inventoryQuantity: String(product.inventory_quantity)
     });
     setImageFileName("");
@@ -211,9 +291,9 @@ export default function App() {
           imageMimeType,
           price: Number(productForm.price),
           compareAtPrice: productForm.compareAtPrice.trim() === "" ? null : Number(productForm.compareAtPrice),
-          cost: Number(productForm.cost),
+          cost: 0,
           sku: productForm.sku,
-          barcode: productForm.barcode,
+          barcode: null,
           inventoryQuantity: Number(productForm.inventoryQuantity)
         })
       });
@@ -278,9 +358,7 @@ export default function App() {
       }
       const payload = (await response.json()) as { syncedCount?: number; deletedCount?: number };
       await fetchProducts();
-      setProductNotice(
-        `Sync completed. ${payload.syncedCount ?? 0} products updated, ${payload.deletedCount ?? 0} removed.`
-      );
+      setProductNotice(`Sync completed. ${payload.syncedCount ?? 0} products updated, ${payload.deletedCount ?? 0} removed.`);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unexpected error";
       setProductError(message);
@@ -334,6 +412,7 @@ export default function App() {
       await fetchOrders();
       setOrderNotice("Draft order created and synced.");
       setDraftOrderForm(initialDraftOrderForm);
+      setDraftOrderModalOpen(false);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unexpected error";
       setOrderError(message);
@@ -341,6 +420,69 @@ export default function App() {
       setOrderLoading(false);
     }
   }
+
+  const orderKpis = useMemo(() => {
+    const now = new Date();
+    const todayRevenue = orders
+      .filter((order) => order.created_at && isSameCalendarDay(new Date(order.created_at), now))
+      .reduce((sum, order) => sum + Number(order.total_price), 0);
+    const pendingCount = orders.filter((order) => {
+      const status = order.financial_status.toLowerCase();
+      return status === "pending" || status === "authorized" || status === "unpaid";
+    }).length;
+    const unfulfilledCount = orders.filter((order) => {
+      const status = order.fulfillment_status.toLowerCase();
+      return status === "unfulfilled" || status === "open" || status === "in_progress" || status === "scheduled";
+    }).length;
+
+    return {
+      todayRevenue,
+      pendingCount,
+      unfulfilledCount
+    };
+  }, [orders]);
+
+  const filteredOrders = useMemo(() => {
+    const query = orderSearch.trim().toLowerCase();
+    return orders.filter((order) => {
+      const payment = order.financial_status.toLowerCase();
+      const fulfillment = order.fulfillment_status.toLowerCase();
+
+      if (paymentFilter === "paid" && !(payment === "paid" || payment === "partially_paid")) {
+        return false;
+      }
+      if (paymentFilter === "pending" && !(payment === "pending" || payment === "authorized" || payment === "unpaid")) {
+        return false;
+      }
+      if (
+        paymentFilter === "refunded" &&
+        !(payment === "refunded" || payment === "partially_refunded" || payment === "voided")
+      ) {
+        return false;
+      }
+
+      if (fulfillmentFilter === "fulfilled" && fulfillment !== "fulfilled") {
+        return false;
+      }
+      if (
+        fulfillmentFilter === "unfulfilled" &&
+        !(fulfillment === "unfulfilled" || fulfillment === "open" || fulfillment === "in_progress" || fulfillment === "scheduled")
+      ) {
+        return false;
+      }
+
+      if (!query) {
+        return true;
+      }
+
+      const haystack = `${order.name} ${order.email ?? ""} ${order.shopify_id}`.toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [orders, orderSearch, paymentFilter, fulfillmentFilter]);
+
+  const totalOrderPages = Math.max(1, Math.ceil(filteredOrders.length / orderPageSize));
+  const safeOrderPage = Math.min(orderPage, totalOrderPages);
+  const paginatedOrders = filteredOrders.slice((safeOrderPage - 1) * orderPageSize, safeOrderPage * orderPageSize);
 
   return (
     <div className="page">
@@ -371,12 +513,7 @@ export default function App() {
           <section className="card">
             <div className="card-head">
               <h2>Local Products (SQLite)</h2>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={handleSyncProducts}
-                disabled={productSyncing || productLoading}
-              >
+              <button type="button" className="btn-secondary" onClick={handleSyncProducts} disabled={productSyncing || productLoading}>
                 {productSyncing ? "Syncing..." : "Sync from Shopify"}
               </button>
             </div>
@@ -449,11 +586,7 @@ export default function App() {
                 </label>
                 <label>
                   Description
-                  <textarea
-                    value={productForm.description}
-                    onChange={(e) => setProductField("description", e.target.value)}
-                    rows={5}
-                  />
+                  <textarea value={productForm.description} onChange={(e) => setProductField("description", e.target.value)} rows={5} />
                 </label>
               </div>
 
@@ -541,60 +674,143 @@ export default function App() {
           </section>
         </main>
       ) : (
-        <main className="grid">
+        <main className="orders-layout">
           <section className="card">
-            <div className="card-head">
-              <h2>Local Orders (SQLite)</h2>
-              <button type="button" className="btn-secondary" onClick={handleSyncOrders} disabled={orderSyncing || orderLoading}>
-                {orderSyncing ? "Syncing..." : "Sync Orders"}
-              </button>
+            <div className="kpi-grid">
+              <article className="kpi-card">
+                <h3>Today Revenue</h3>
+                <p>{formatMoney(orderKpis.todayRevenue, "VND")}</p>
+              </article>
+              <article className="kpi-card">
+                <h3>Pending Payment</h3>
+                <p>{orderKpis.pendingCount}</p>
+              </article>
+              <article className="kpi-card">
+                <h3>Unfulfilled</h3>
+                <p>{orderKpis.unfulfilledCount}</p>
+              </article>
             </div>
+
+            <div className="card-head">
+              <h2>Orders Manager</h2>
+              <div className="order-head-actions">
+                <button type="button" className="btn-secondary" onClick={handleSyncOrders} disabled={orderSyncing || orderLoading}>
+                  {orderSyncing ? "Syncing..." : "Sync Orders"}
+                </button>
+                <button type="button" onClick={() => setDraftOrderModalOpen(true)} disabled={orderLoading || orderSyncing}>
+                  Create Draft Order
+                </button>
+              </div>
+            </div>
+
+            <div className="action-bar">
+              <input
+                placeholder="Search by order name / email / shopify id"
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+              />
+              <select value={paymentFilter} onChange={(e) => setPaymentFilter(e.target.value as PaymentFilter)}>
+                <option value="all">Payment: All</option>
+                <option value="paid">Payment: Paid</option>
+                <option value="pending">Payment: Pending</option>
+                <option value="refunded">Payment: Refunded/Voided</option>
+              </select>
+              <select value={fulfillmentFilter} onChange={(e) => setFulfillmentFilter(e.target.value as FulfillmentFilter)}>
+                <option value="all">Fulfillment: All</option>
+                <option value="fulfilled">Fulfillment: Fulfilled</option>
+                <option value="unfulfilled">Fulfillment: Unfulfilled</option>
+              </select>
+              <select value={orderPageSize} onChange={(e) => setOrderPageSize(Number(e.target.value))}>
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+              </select>
+            </div>
+
             {orderError ? <p className="error">{orderError}</p> : null}
             {orderNotice ? <p className="notice">{orderNotice}</p> : null}
+
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>ID</th>
-                    <th>Name</th>
-                    <th>Email</th>
+                    <th>Order</th>
+                    <th>Customer</th>
                     <th>Total</th>
-                    <th>Financial</th>
+                    <th>Payment</th>
                     <th>Fulfillment</th>
                     <th>Created</th>
-                    <th>Shopify ID</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.length === 0 ? (
+                  {paginatedOrders.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="empty">
-                        No local orders yet.
+                      <td colSpan={7} className="empty">
+                        No orders matched your filters.
                       </td>
                     </tr>
                   ) : (
-                    orders.map((order) => (
+                    paginatedOrders.map((order) => (
                       <tr key={order.id}>
-                        <td>{order.id}</td>
                         <td>{order.name}</td>
                         <td>{order.email ?? "-"}</td>
+                        <td>{formatMoney(order.total_price, order.currency)}</td>
                         <td>
-                          {Number(order.total_price).toFixed(2)} {order.currency}
+                          <span className={getPaymentBadgeClass(order.financial_status)}>{order.financial_status}</span>
                         </td>
-                        <td>{order.financial_status}</td>
-                        <td>{order.fulfillment_status}</td>
-                        <td>{order.created_at ?? "-"}</td>
-                        <td className="mono">{order.shopify_id}</td>
+                        <td>
+                          <span className={getFulfillmentBadgeClass(order.fulfillment_status)}>{order.fulfillment_status}</span>
+                        </td>
+                        <td>{formatOrderDate(order.created_at)}</td>
+                        <td>
+                          <div className="row-actions">
+                            <button type="button" className="btn-secondary" onClick={() => setOrderDetails(order)}>
+                              View Details
+                            </button>
+                            {getOrderAdminUrl(order) ? (
+                              <a className="btn-link" href={getOrderAdminUrl(order) ?? "#"} target="_blank" rel="noreferrer">
+                                Open in Shopify
+                              </a>
+                            ) : null}
+                          </div>
+                        </td>
                       </tr>
                     ))
                   )}
                 </tbody>
               </table>
             </div>
-          </section>
 
-          <section className="card">
-            <h2>Create Draft Order</h2>
+            <div className="pagination">
+              <button type="button" className="btn-secondary" onClick={() => setOrderPage((p) => Math.max(1, p - 1))} disabled={safeOrderPage <= 1}>
+                Previous
+              </button>
+              <span>
+                Page {safeOrderPage} / {totalOrderPages}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setOrderPage((p) => Math.min(totalOrderPages, p + 1))}
+                disabled={safeOrderPage >= totalOrderPages}
+              >
+                Next
+              </button>
+            </div>
+          </section>
+        </main>
+      )}
+
+      {draftOrderModalOpen ? (
+        <div className="modal-backdrop" onClick={() => setDraftOrderModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Create Draft Order</h3>
+              <button type="button" className="btn-secondary" onClick={() => setDraftOrderModalOpen(false)}>
+                Close
+              </button>
+            </div>
             <form onSubmit={handleCreateDraftOrder} className="form">
               <label>
                 Customer Email
@@ -602,11 +818,7 @@ export default function App() {
               </label>
               <label>
                 Item Title
-                <input
-                  value={draftOrderForm.lineItemTitle}
-                  onChange={(e) => setOrderField("lineItemTitle", e.target.value)}
-                  required
-                />
+                <input value={draftOrderForm.lineItemTitle} onChange={(e) => setOrderField("lineItemTitle", e.target.value)} required />
               </label>
               <label>
                 Item Price
@@ -634,10 +846,48 @@ export default function App() {
                 {orderLoading ? "Submitting..." : "Create Draft Order"}
               </button>
             </form>
-          </section>
-        </main>
-      )}
+          </div>
+        </div>
+      ) : null}
+
+      {orderDetails ? (
+        <div className="modal-backdrop" onClick={() => setOrderDetails(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{orderDetails.name}</h3>
+              <button type="button" className="btn-secondary" onClick={() => setOrderDetails(null)}>
+                Close
+              </button>
+            </div>
+            <div className="details-grid">
+              <p>
+                <strong>Customer:</strong> {orderDetails.email ?? "-"}
+              </p>
+              <p>
+                <strong>Total:</strong> {formatMoney(orderDetails.total_price, orderDetails.currency)}
+              </p>
+              <p>
+                <strong>Payment:</strong> <span className={getPaymentBadgeClass(orderDetails.financial_status)}>{orderDetails.financial_status}</span>
+              </p>
+              <p>
+                <strong>Fulfillment:</strong>{" "}
+                <span className={getFulfillmentBadgeClass(orderDetails.fulfillment_status)}>{orderDetails.fulfillment_status}</span>
+              </p>
+              <p>
+                <strong>Created:</strong> {formatOrderDate(orderDetails.created_at)}
+              </p>
+              <p>
+                <strong>Updated:</strong> {formatOrderDate(orderDetails.updated_at)}
+              </p>
+            </div>
+            {getOrderAdminUrl(orderDetails) ? (
+              <a className="btn-link" href={getOrderAdminUrl(orderDetails) ?? "#"} target="_blank" rel="noreferrer">
+                Open in Shopify
+              </a>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
-

@@ -54,6 +54,13 @@ function normalizeOptionalText(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function isShopifyIdUniqueConstraint(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  return error.message.includes("SQLITE_CONSTRAINT") && error.message.includes("products.shopify_id");
+}
+
 function parseProductBody(body: unknown): ProductInput | { error: string } {
   const raw = body as {
     title?: string;
@@ -154,6 +161,7 @@ export async function getProductsHandler(_req: Request, res: Response): Promise<
 }
 
 export async function createProductHandler(req: Request, res: Response): Promise<void> {
+  let createdShopifyId: string | null = null;
   try {
     const parsed = parseProductBody(req.body);
     if ("error" in parsed) {
@@ -166,11 +174,12 @@ export async function createProductHandler(req: Request, res: Response): Promise
       return;
     }
 
-    const shopifyId = await createShopifyProduct(parsed, imageUpload);
+    const createResult = await createShopifyProduct(parsed, imageUpload);
+    createdShopifyId = createResult.productId;
     const syncedAt = new Date().toISOString();
     await upsertProducts([
       {
-        shopifyId,
+        shopifyId: createResult.productId,
         title: parsed.title,
         description: parsed.description,
         status: parsed.status,
@@ -180,18 +189,25 @@ export async function createProductHandler(req: Request, res: Response): Promise
         sku: parsed.sku,
         barcode: parsed.barcode,
         inventoryQuantity: parsed.inventoryQuantity,
-        imageUrl: parsed.imageUrl,
+        imageUrl: createResult.imageUrl ?? parsed.imageUrl,
         syncedAt
       }
     ]);
 
-    const created = await getProductByShopifyId(shopifyId);
+    const created = await getProductByShopifyId(createResult.productId);
     if (!created) {
       throw new Error("Created product was not found in local database.");
     }
 
     res.status(201).json(created);
   } catch (error) {
+    if (createdShopifyId && isShopifyIdUniqueConstraint(error)) {
+      const existing = await getProductByShopifyId(createdShopifyId);
+      if (existing) {
+        res.status(200).json(existing);
+        return;
+      }
+    }
     const message = error instanceof Error ? error.message : "Unable to create product.";
     res.status(500).json({ error: message });
   }
@@ -227,12 +243,15 @@ export async function updateProductHandler(req: Request, res: Response): Promise
       return;
     }
 
-    await updateShopifyProduct({
+    const uploadedImageUrl = await updateShopifyProduct({
       id: existing.shopify_id,
       ...parsed
     }, imageUpload);
 
-    const updated = await updateProduct(localId, parsed);
+    const updated = await updateProduct(localId, {
+      ...parsed,
+      imageUrl: uploadedImageUrl ?? parsed.imageUrl ?? existing.image_url
+    });
     res.json(updated);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to update product.";

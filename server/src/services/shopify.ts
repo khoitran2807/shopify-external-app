@@ -50,6 +50,11 @@ interface ImageUploadInput {
   mimeType: string;
 }
 
+interface ProductCreateResult {
+  productId: string;
+  imageUrl: string | null;
+}
+
 let cachedLocationId: string | null = null;
 
 async function requestShopify<T>(query: string, variables: Record<string, unknown>): Promise<T> {
@@ -288,7 +293,7 @@ async function attachImageFromUrl(productId: string, imageUrl: string): Promise<
   throwOnUserErrors("Shopify productCreateMedia userErrors", data.productCreateMedia.mediaUserErrors);
 }
 
-function parseDataUrlImage(upload: ImageUploadInput): Buffer {
+function parseDataUrlImage(upload: ImageUploadInput): { mimeType: string; base64Payload: string; buffer: Buffer } {
   const match = upload.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
   if (!match) {
     throw new Error("Invalid image data URL format.");
@@ -300,78 +305,55 @@ function parseDataUrlImage(upload: ImageUploadInput): Buffer {
     throw new Error("Only image uploads are supported.");
   }
 
-  return Buffer.from(base64Payload, "base64");
+  return {
+    mimeType,
+    base64Payload,
+    buffer: Buffer.from(base64Payload, "base64")
+  };
 }
 
-async function uploadImageToShopify(upload: ImageUploadInput): Promise<string> {
-  const fileBuffer = parseDataUrlImage(upload);
+function parseNumericIdFromGid(gid: string): string {
+  const numericId = gid.split("/").pop() ?? "";
+  if (!/^\d+$/.test(numericId)) {
+    throw new Error(`Invalid Shopify GID: ${gid}`);
+  }
+  return numericId;
+}
+
+async function uploadProductImageViaRest(productGid: string, upload: ImageUploadInput): Promise<string | null> {
+  const shopDomain = requireRuntimeEnv("SHOPIFY_STORE_DOMAIN");
+  const accessToken = requireRuntimeEnv("SHOPIFY_ACCESS_TOKEN");
+  const productId = parseNumericIdFromGid(productGid);
   const safeFilename = upload.filename.replace(/[^\w.\-]/g, "_");
+  const { mimeType, base64Payload, buffer } = parseDataUrlImage(upload);
 
-  const stagedMutation = `
-    mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
-      stagedUploadsCreate(input: $input) {
-        stagedTargets {
-          url
-          resourceUrl
-          parameters {
-            name
-            value
-          }
-        }
-        userErrors {
-          field
-          message
-        }
-      }
-    }
-  `;
-
-  type StagedData = {
-    stagedUploadsCreate: {
-      stagedTargets: Array<{
-        url: string;
-        resourceUrl: string;
-        parameters: Array<{ name: string; value: string }>;
-      }>;
-      userErrors: ShopifyUserError[];
-    };
-  };
-
-  const staged = await requestShopify<StagedData>(stagedMutation, {
-    input: [
-      {
-        filename: safeFilename,
-        mimeType: upload.mimeType,
-        resource: "IMAGE",
-        httpMethod: "POST",
-        fileSize: String(fileBuffer.length)
-      }
-    ]
-  });
-
-  throwOnUserErrors("Shopify stagedUploadsCreate userErrors", staged.stagedUploadsCreate.userErrors);
-  const target = staged.stagedUploadsCreate.stagedTargets[0];
-  if (!target) {
-    throw new Error("Shopify stagedUploadsCreate returned no upload target.");
-  }
-
-  const formData = new FormData();
-  for (const parameter of target.parameters) {
-    formData.append(parameter.name, parameter.value);
-  }
-  formData.append("file", new Blob([new Uint8Array(fileBuffer)], { type: upload.mimeType }), safeFilename);
-
-  const uploadResponse = await fetch(target.url, {
+  const response = await fetch(`https://${shopDomain}/admin/api/${apiVersion}/products/${productId}/images.json`, {
     method: "POST",
-    body: formData
+    headers: {
+      "Content-Type": "application/json",
+      "X-Shopify-Access-Token": accessToken
+    },
+    body: JSON.stringify({
+      image: {
+        filename: safeFilename,
+        attachment: base64Payload,
+        alt: safeFilename,
+        mime_type: mimeType
+      }
+    })
   });
 
-  if (!uploadResponse.ok) {
-    const responseText = await uploadResponse.text();
-    throw new Error(`Shopify staged upload failed: ${uploadResponse.status} ${responseText}`);
+  if (!response.ok) {
+    const responseText = await response.text();
+    throw new Error(`Shopify REST image upload failed: ${response.status} ${responseText}`);
   }
 
-  return target.resourceUrl;
+  if (buffer.length === 0) {
+    return null;
+  }
+
+  const payload = (await response.json()) as { image?: { src?: string | null } };
+  return payload.image?.src ?? null;
 }
 
 function getProductStatus(status: ProductStatus): "ACTIVE" | "DRAFT" {
@@ -386,7 +368,10 @@ function getFirstVariant(result: ProductMutationResult): ProductVariantDetails {
   return variant;
 }
 
-export async function createShopifyProduct(input: ProductInput, imageUpload?: ImageUploadInput | null): Promise<string> {
+export async function createShopifyProduct(
+  input: ProductInput,
+  imageUpload?: ImageUploadInput | null
+): Promise<ProductCreateResult> {
   const mutation = `
     mutation productCreate($input: ProductInput!) {
       productCreate(input: $input) {
@@ -435,11 +420,12 @@ export async function createShopifyProduct(input: ProductInput, imageUpload?: Im
   if (variant.inventoryItem?.id) {
     await setInventoryQuantity(variant.inventoryItem.id, input.inventoryQuantity);
   }
+  let uploadedImageUrl: string | null = null;
   if (imageUpload) {
-    const stagedImageUrl = await uploadImageToShopify(imageUpload);
-    await attachImageFromUrl(productId, stagedImageUrl);
+    uploadedImageUrl = await uploadProductImageViaRest(productId, imageUpload);
   } else if (input.imageUrl) {
     await attachImageFromUrl(productId, input.imageUrl);
+    uploadedImageUrl = input.imageUrl;
   }
 
   if (input.status === "ACTIVE") {
@@ -449,13 +435,16 @@ export async function createShopifyProduct(input: ProductInput, imageUpload?: Im
     }
   }
 
-  return productId;
+  return {
+    productId,
+    imageUrl: uploadedImageUrl
+  };
 }
 
 export async function updateShopifyProduct(
   input: ProductInput & { id: string },
   imageUpload?: ImageUploadInput | null
-): Promise<void> {
+): Promise<string | null> {
   const mutation = `
     mutation productUpdate($input: ProductInput!) {
       productUpdate(input: $input) {
@@ -505,12 +494,15 @@ export async function updateShopifyProduct(
   if (variant.inventoryItem?.id) {
     await setInventoryQuantity(variant.inventoryItem.id, input.inventoryQuantity);
   }
+  let uploadedImageUrl: string | null = null;
   if (imageUpload) {
-    const stagedImageUrl = await uploadImageToShopify(imageUpload);
-    await attachImageFromUrl(product.id, stagedImageUrl);
+    uploadedImageUrl = await uploadProductImageViaRest(product.id, imageUpload);
   } else if (input.imageUrl) {
     await attachImageFromUrl(product.id, input.imageUrl);
+    uploadedImageUrl = input.imageUrl;
   }
+
+  return uploadedImageUrl;
 }
 
 export async function deleteShopifyProduct(productId: string): Promise<void> {
