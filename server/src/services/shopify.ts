@@ -824,6 +824,79 @@ export async function getAllShopifyOrders(pageSize = 100): Promise<
   return orders;
 }
 
+export async function getShopifyOrder(shopifyGid: string): Promise<{
+  id: string;
+  name: string;
+  email: string | null;
+  totalPrice: number;
+  currency: string;
+  financialStatus: FinancialStatus;
+  fulfillmentStatus: FulfillmentStatus;
+  createdAt: string | null;
+  updatedAt: string | null;
+  cancelledAt: string | null;
+} | null> {
+  const query = `
+    query getOrder($id: ID!) {
+      order(id: $id) {
+        id
+        name
+        email
+        createdAt
+        updatedAt
+        cancelledAt
+        displayFinancialStatus
+        displayFulfillmentStatus
+        totalPriceSet {
+          shopMoney {
+            amount
+            currencyCode
+          }
+        }
+      }
+    }
+  `;
+
+  type DataShape = {
+    order: {
+      id: string;
+      name: string;
+      email: string | null;
+      createdAt: string | null;
+      updatedAt: string | null;
+      cancelledAt: string | null;
+      displayFinancialStatus: string | null;
+      displayFulfillmentStatus: string | null;
+      totalPriceSet: {
+        shopMoney: {
+          amount: string;
+          currencyCode: string;
+        };
+      };
+    } | null;
+  };
+
+  const data = await requestShopify<DataShape>(query, { id: shopifyGid });
+  const order = data.order;
+  if (!order) {
+    return null;
+  }
+
+  const money = order.totalPriceSet.shopMoney;
+  return {
+    id: order.id,
+    name: order.name,
+    email: order.email,
+    totalPrice: Number(money.amount),
+    currency: money.currencyCode,
+    financialStatus: normalizeFinancialStatus(order.displayFinancialStatus),
+    fulfillmentStatus: normalizeFulfillmentStatus(order.displayFulfillmentStatus),
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    cancelledAt: order.cancelledAt
+  };
+}
+
 export async function createShopifyDraftOrder(input: CreateDraftOrderInput): Promise<{
   id: string;
   name: string;

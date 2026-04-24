@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { Request, Response, Router } from "express";
 import { deleteOrderByShopifyId, deleteProductByShopifyId, upsertOrderByWebhook, upsertProductByWebhook } from "../db/sqlite";
+import { getShopifyOrder } from "../services/shopify";
 import { FinancialStatus, FulfillmentStatus } from "../types/order";
 import { ProductStatus } from "../types/product";
 
@@ -34,7 +35,11 @@ function normalizeFinancialStatus(value: unknown): FinancialStatus {
 }
 
 function normalizeFulfillmentStatus(value: unknown): FulfillmentStatus {
-  const normalized = String(value ?? "").toLowerCase();
+  if (value === null || value === undefined || value === "") {
+    // Shopify omits fulfillment_status or sends null when an order is completely unfulfilled
+    return "unfulfilled";
+  }
+  const normalized = String(value).toLowerCase();
   if (
     normalized === "fulfilled" ||
     normalized === "partial" ||
@@ -93,6 +98,8 @@ webhookRouter.post("/shopify", async (req: Request, res: Response) => {
     const hmacHeader = req.header("x-shopify-hmac-sha256") ?? "";
     const topic = req.header("x-shopify-topic") ?? "";
     const shopDomain = (req.header("x-shopify-shop-domain") ?? "").toLowerCase();
+
+    console.log(`\n[Webhook received] Topic: ${topic} | Shop: ${shopDomain}`);
 
     if (!Buffer.isBuffer(rawBody)) {
       res.status(400).json({ error: "Webhook expects raw request body." });
@@ -164,20 +171,41 @@ webhookRouter.post("/shopify", async (req: Request, res: Response) => {
         return;
       }
 
-      await upsertOrderByWebhook({
-        shopDomain,
-        shopifyId: orderGid,
-        name: payload?.name ?? `#${payload?.order_number ?? "unknown"}`,
-        email: typeof payload?.email === "string" ? payload.email : null,
-        totalPrice: parseMoney(payload?.total_price, 0),
-        currency: typeof payload?.currency === "string" ? payload.currency : "USD",
-        financialStatus: normalizeFinancialStatus(payload?.financial_status),
-        fulfillmentStatus: normalizeFulfillmentStatus(payload?.fulfillment_status),
-        createdAt: payload?.created_at ?? null,
-        updatedAt: payload?.updated_at ?? null,
-        cancelledAt: payload?.cancelled_at ?? null,
-        syncedAt: new Date().toISOString()
-      });
+      // Fetch fresh order to get accurate GraphQL display statuses (e.g. "on_hold", "in_progress")
+      // which are not cleanly provided in standard Webhook JSON payloads.
+      const freshOrder = await getShopifyOrder(orderGid);
+
+      if (freshOrder) {
+        await upsertOrderByWebhook({
+          shopDomain,
+          shopifyId: freshOrder.id,
+          name: freshOrder.name,
+          email: freshOrder.email,
+          totalPrice: freshOrder.totalPrice,
+          currency: freshOrder.currency,
+          financialStatus: freshOrder.financialStatus,
+          fulfillmentStatus: freshOrder.fulfillmentStatus,
+          createdAt: freshOrder.createdAt,
+          updatedAt: freshOrder.updatedAt,
+          cancelledAt: freshOrder.cancelledAt,
+          syncedAt: new Date().toISOString()
+        });
+      } else {
+        await upsertOrderByWebhook({
+          shopDomain,
+          shopifyId: orderGid,
+          name: payload?.name ?? `#${payload?.order_number ?? "unknown"}`,
+          email: typeof payload?.email === "string" ? payload.email : null,
+          totalPrice: parseMoney(payload?.total_price, 0),
+          currency: typeof payload?.currency === "string" ? payload.currency : "USD",
+          financialStatus: normalizeFinancialStatus(payload?.financial_status),
+          fulfillmentStatus: normalizeFulfillmentStatus(payload?.fulfillment_status),
+          createdAt: payload?.created_at ?? null,
+          updatedAt: payload?.updated_at ?? null,
+          cancelledAt: payload?.cancelled_at ?? null,
+          syncedAt: new Date().toISOString()
+        });
+      }
 
       res.status(200).json({ ok: true, action: "upserted_order" });
       return;

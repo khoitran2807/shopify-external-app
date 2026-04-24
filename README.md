@@ -58,13 +58,19 @@ Chúng ta không lấy Token bằng tay. Hãy để Express làm điều đó!
 
 ## 📡 4. Đăng ký Webhook API-Driven
 
-Sau khi Xác thực thành công ở Bước 3. Hãy để hệ thống rải lưới Webhook một cách chuyên nghiệp thay vì cấu hình tay:
+Sau khi Xác thực thành công ở Bước 3, hệ thống cần một đường dẫn Internet công khai để Shopify có thể gửi Webhook về (chứ không gửi về `localhost` được). 
 
-```bash
-cd server
-npm run webhook:setup
-```
-Script sẽ chọc vào Shopify GraphQL để đăng ký tự động 3 Webhook: `PRODUCTS_CREATE`, `PRODUCTS_UPDATE`, `PRODUCTS_DELETE`. Cứ món hàng nào nảy sinh thay đổi, Shopify sẽ tự bắn JSON về App của chúng ta.
+1. Mở một terminal mới và chạy ngrok ở cổng Backend (mặc định 3001):
+   ```bash
+   ngrok http 3001
+   ```
+2. Copy đường dẫn chuyển tiếp có dạng `https://[mã].ngrok-free.app` trên giao diện ngrok.
+3. Về lại terminal quản lý server, chạy lệnh cài đặt webhooks và truyền URL này vào:
+   ```bash
+   cd server
+   npm run webhook:setup "https://ngrok-url-cua-ban.ngrok-free.app"
+   ```
+Script sẽ chọc vào Shopify GraphQL để đăng ký Tự Động **6 Webhook** (Quản lý Sản phẩm và Đơn hàng): `PRODUCTS_CREATE`, `PRODUCTS_UPDATE`, `PRODUCTS_DELETE`, `ORDERS_CREATE`, `ORDERS_UPDATED`, `ORDERS_CANCELLED`. Tín hiệu JSON từ Shopify sẽ tự bắn về App của chúng ta mượt mà!
 
 ---
 

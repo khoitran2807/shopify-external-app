@@ -22,7 +22,10 @@ const TOPICS = [
   "PRODUCTS_DELETE",
   "ORDERS_CREATE",
   "ORDERS_UPDATED",
-  "ORDERS_CANCELLED"
+  "ORDERS_CANCELLED",
+  "ORDERS_PAID",
+  "ORDERS_FULFILLED",
+  "ORDERS_PARTIALLY_FULFILLED"
 ];
 
 async function runGraphQL(query: string, variables: object) {

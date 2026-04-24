@@ -3,7 +3,7 @@ import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from "react";
 type ProductStatus = "ACTIVE" | "DRAFT";
 type TabKey = "products" | "orders";
 type PaymentFilter = "all" | "paid" | "pending" | "refunded";
-type FulfillmentFilter = "all" | "fulfilled" | "unfulfilled";
+type FulfillmentFilter = "all" | "fulfilled" | "unfulfilled" | "in_progress" | "on_hold";
 
 type Product = {
   id: number;
@@ -464,10 +464,13 @@ export default function App() {
       if (fulfillmentFilter === "fulfilled" && fulfillment !== "fulfilled") {
         return false;
       }
-      if (
-        fulfillmentFilter === "unfulfilled" &&
-        !(fulfillment === "unfulfilled" || fulfillment === "open" || fulfillment === "in_progress" || fulfillment === "scheduled")
-      ) {
+      if (fulfillmentFilter === "unfulfilled" && fulfillment !== "unfulfilled") {
+        return false;
+      }
+      if (fulfillmentFilter === "in_progress" && fulfillment !== "in_progress") {
+        return false;
+      }
+      if (fulfillmentFilter === "on_hold" && fulfillment !== "on_hold") {
         return false;
       }
 
@@ -719,6 +722,8 @@ export default function App() {
                 <option value="all">Fulfillment: All</option>
                 <option value="fulfilled">Fulfillment: Fulfilled</option>
                 <option value="unfulfilled">Fulfillment: Unfulfilled</option>
+                <option value="in_progress">Fulfillment: In progress</option>
+                <option value="on_hold">Fulfillment: On hold</option>
               </select>
               <select value={orderPageSize} onChange={(e) => setOrderPageSize(Number(e.target.value))}>
                 <option value={25}>25 / page</option>
